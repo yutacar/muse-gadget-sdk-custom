@@ -58,6 +58,15 @@ menu "Muse"
             Without avatar sync, the avatar face's stored picture is the
             pack's source and the Watch face's Pixel choice shows the pack.
 
+    config MUSE_PIXEL_AVATAR_AUTO_SYNTH
+        bool "On-device animated pixel-art synthesis for My Muse"
+        depends on MUSE_AVATAR_SYNC && MUSE_PIXEL_AVATAR
+        default n
+        help
+            My Muse の最新画像から端末内で動きのある MSPIX02 ピクセルアートパックを
+            自動生成してキャッシュ・表示する。日々の衣装変更や設定画面の更新操作で
+            PC再ビルドなしに再作成される。
+
     config MUSE_AVATAR_ANIMATIONS
         bool "Experimental phone-avatar clip playback"
         depends on MUSE_AVATAR_SYNC && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31 || IDF_TARGET_ESP32P4)
@@ -344,6 +353,9 @@ menu "Muse"
         config MUSE_BOARD_M5STACK_TAB5
             bool "M5Stack Tab5 (ESP32-P4 + C6, 720x1280 MIPI-DSI)"
             depends on IDF_TARGET_ESP32P4
+        config MUSE_BOARD_M5STACK_COREP4X
+            bool "M5Stack CoreP4X (ESP32-P4 + Stamp-AddOn C6, 480x480 MIPI-DSI, LSM6DS3TR-C)"
+            depends on IDF_TARGET_ESP32P4
 
         config MUSE_BOARD_DEOTALAND_ROROLEE
             bool "Deotaland RoRoLee (ESP32-S3, 240x120 AMOLED, three buttons, no touch)"
@@ -392,8 +404,9 @@ menu "Muse"
             face-down quiet stay independent. Off by default.
 
     config MUSE_MOTION_GESTURES
-        bool "Lift to wake and face-down quiet (1.75C or S3-18)"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18
+        bool "Lift/shake to wake and face-down quiet"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_M5STACK_COREP4X
+        default y if MUSE_BOARD_M5STACK_COREP4X
         default n
         help
             Adds opt-in motion controls to Settings > Auto-sleep. Both start
@@ -479,6 +492,7 @@ menu "Muse"
         default "waveshare_p4_lcd35" if MUSE_BOARD_WAVESHARE_P4_LCD35
         default "waveshare_p4_lcd43" if MUSE_BOARD_WAVESHARE_P4_LCD43
         default "m5stack_tab5" if MUSE_BOARD_M5STACK_TAB5
+        default "m5stack_corep4x" if MUSE_BOARD_M5STACK_COREP4X
         default "deotaland_rorolee" if MUSE_BOARD_DEOTALAND_ROROLEE
         default "viewe_smartring_plus" if MUSE_BOARD_VIEWE_SMARTRING_PLUS
         default "waveshare_s3_lcd19" if MUSE_BOARD_WAVESHARE_S3_LCD19

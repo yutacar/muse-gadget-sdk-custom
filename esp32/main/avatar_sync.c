@@ -204,6 +204,7 @@ static bool s_reload;
 #define JOB_REFRESH 1u
 #define JOB_CLEAR 2u
 #define JOB_BINDING 4u
+#define JOB_MANUAL_REFRESH 8u
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 #define AVATAR_PEAK (4 * 1024 * 1024)
 #else
@@ -384,6 +385,10 @@ static void publish(image_t *image) {
     portEXIT_CRITICAL(&s_image_guard);
     if (old) muse_avatar_release(&old->view);
     if (!image) s_image_saved = false;
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+    /* 新しい静止画や透過マスク確定後に、ピクセルアート自動生成ワーカーを即時起床する */
+    if (image) muse_pixel_avatar_still_updated();
+#endif
 }
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *view) {
@@ -392,6 +397,13 @@ const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *view) {
     if(view->release)return NULL;
 #endif
     return ((const image_t *)view)->alpha;
+}
+bool muse_avatar_image_matte_pending(const muse_avatar_image_t *view) {
+    if (!view) return false;
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (view->release) return false;
+#endif
+    return ((const image_t *)view)->matte_pending;
 }
 #endif
 static image_t *new_image(uint16_t *pixels, int w, int h, uint32_t content_epoch) {
@@ -1009,10 +1021,12 @@ static void worker_task(void *arg) {
         }
 #endif
         bool online = noise_ctrl_is_connected();
+        bool manual_refresh = (jobs & JOB_MANUAL_REFRESH) != 0;
         if (jobs & JOB_REFRESH) next = 0;
         if (online && !connected) { next = 0; atomic_fetch_or(&s_jobs, JOB_BINDING); }
         connected = online;
         if (!s_have_binding) atomic_store(&s_status, "Waiting for Muse");
+        bool synced_ok = false;
         if (s_have_binding && online && !muse_state_asleep() &&
             (esp_timer_get_time() >= next || (jobs & JOB_REFRESH)) && begin_refresh(&next)) {
             atomic_store(&s_status, "Updating");
@@ -1022,6 +1036,7 @@ static void worker_task(void *arg) {
             motion_yield_end();
             unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
             if (ok) {
+                synced_ok = true;
                 loaded = true; atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000;
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
                 next_matte=0;matte_retry=1;
@@ -1042,6 +1057,15 @@ static void worker_task(void *arg) {
                 }
             }
         }
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+        /* 設定画面の「更新」操作後は、ETag 不変時やオフライン時も含めて最新静止画から再生成する */
+        if (manual_refresh && muse_avatar_source() == MUSE_AVATAR_PERSONAL && (synced_ok || (!online && s_image))) {
+            muse_pixel_avatar_request_resynth();
+        }
+#else
+        (void)manual_refresh;
+        (void)synced_ok;
+#endif
         if (muse_state_asleep() && !atomic_load(&s_jobs)) muse_state_wait_awake(UINT32_MAX);
         else vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -1078,7 +1102,7 @@ void muse_avatar_select(muse_avatar_source_t source) {
     atomic_store(&s_status, source == MUSE_AVATAR_PERSONAL ? "Updating" : "Built-in");
     atomic_fetch_or(&s_jobs, JOB_REFRESH); worker_kick();
 }
-void muse_avatar_refresh(void) { if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) { atomic_fetch_or(&s_jobs, JOB_REFRESH); worker_kick(); } }
+void muse_avatar_refresh(void) { if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) { atomic_fetch_or(&s_jobs, JOB_REFRESH | JOB_MANUAL_REFRESH); worker_kick(); } }
 uint32_t muse_avatar_content_epoch(void) {
     uint32_t epoch = atomic_load(&s_content_epoch);
     return !atomic_load(&s_binding_blocked) && atomic_load(&s_metadata_epoch) == epoch ? epoch : 0;

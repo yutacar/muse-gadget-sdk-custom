@@ -114,6 +114,8 @@ static const struct {
     { 0x205F, " " },
     { 0x2060, "" },      /* word joiner */
     { 0x20AC, "EUR" },
+    { 0x2103, "oC" },    /* degree Celsius (非CJKビルド向けの安全なASCII代替) */
+    { 0x2109, "oF" },    /* degree Fahrenheit */
     { 0x2122, "TM" },
     { 0x2190, "<-" },    /* arrows */
     { 0x2191, "^" },
@@ -268,6 +270,23 @@ static bool latin_letter(int32_t cp)
     return (cp >= 0xC0 && cp <= 0x17F) || (cp >= 0x1A0 && cp <= 0x1B0) || (cp >= 0x1EA0 && cp <= 0x1EF9);
 }
 
+#if CONFIG_MUSE_CJK_FONT
+/* CJK キャプションフォント(muse_font_cjk_16)に収録した記号・単位は、ASCII置換や削除を行わずそのまま表示する */
+static bool cjk_font_symbol(int32_t cp)
+{
+    return cp == 0x00A5 || cp == 0x00B0 || cp == 0x00B1 || cp == 0x00D7 || cp == 0x00F7
+           || cp == 0x2030 || cp == 0x2032 || cp == 0x2033 || cp == 0x203B
+           || cp == 0x2103 || cp == 0x2109 || cp == 0x2116 || cp == 0x2121 || cp == 0x212B
+           || (cp >= 0x2160 && cp <= 0x2179)
+           || (cp >= 0x2190 && cp <= 0x2193)
+           || cp == 0x221A || cp == 0x221E || cp == 0x2220 || cp == 0x2234 || cp == 0x2235
+           || cp == 0x2252 || cp == 0x2260 || cp == 0x2266 || cp == 0x2267
+           || (cp >= 0x2460 && cp <= 0x2473)
+           || (cp >= 0x25A0 && cp <= 0x25EF)
+           || cp == 0x2605 || cp == 0x2606 || cp == 0x266A || cp == 0x266B;
+}
+#endif
+
 void muse_text_keep_latin(void)
 {
     s_keep_latin = true;
@@ -354,8 +373,16 @@ static void fold(char *s, size_t cap, bool keep_latin, bool keep_emoji)
             continue;
         }
 #endif
-        int alen = keep_latin && latin_letter(decode((const unsigned char *)p, &len)) ? -1
-                                                                                     : muse_text_ascii(p, &len, a);
+        int32_t cp = decode((const unsigned char *)p, &len);
+#if CONFIG_MUSE_CJK_FONT
+        /* キャプション(keep_emoji==true)では CJK フォント収録済みの記号(℃, °, ±, ×, ÷, ¥, ★, ♪ 等)を保持する */
+        if (keep_emoji && cjk_font_symbol(cp)) {
+            p += len;
+            continue;
+        }
+#endif
+        int alen = keep_latin && latin_letter(cp) ? -1
+                                                  : muse_text_ascii(p, &len, a);
         if (alen < 0) {
             p += len;
             continue;

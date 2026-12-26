@@ -125,6 +125,9 @@ if(CONFIG_MUSE_AVATAR_SYNC)
 endif()
 if(CONFIG_MUSE_PIXEL_AVATAR)
     list(APPEND GADGET_SRCS "pixel_avatar.c")
+    if(CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH)
+        list(APPEND GADGET_SRCS "pixel_avatar_synth.c")
+    endif()
 endif()
 
 # A product component can add control commands, not replace the shared OTA

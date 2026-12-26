@@ -29,13 +29,89 @@ static int64_t distance_sq(muse_motion_sample_t a, muse_motion_sample_t b)
     return (int64_t)x*x + (int64_t)y*y + (int64_t)z*z;
 }
 
+/*
+ * シェイク検出:
+ * 動的加速度（合成加速度が 1g から大きく外れる状態）を伴う急激な変化が、
+ * 900ms 以内に方向反転しながら 3 回以上連続した場合にシェイクと判定する。
+ * 単発の着地衝撃や重力方向のみの反転（1g 付近）では誤検知しない。
+ */
+static bool detect_shake(muse_motion_core_t *s, muse_motion_sample_t raw, int64_t mag, uint32_t now)
+{
+    /* 飽和・異常値はシェイク判定から除外する */
+    if (raw.x > 8000 || raw.x < -8000 ||
+        raw.y > 8000 || raw.y < -8000 ||
+        raw.z > 8000 || raw.z < -8000) {
+        s->shake_count = 0;
+        s->have_raw_prev = false;
+        return false;
+    }
+
+    if (s->shake_count > 0 &&
+        ((uint32_t)(now - s->shake_last_ms) > 450 ||
+         (uint32_t)(now - s->shake_first_ms) > 900)) {
+        s->shake_count = 0;
+    }
+
+    bool triggered = false;
+    if (s->have_raw_prev) {
+        int32_t dx = (int32_t)raw.x - s->raw_prev.x;
+        int32_t dy = (int32_t)raw.y - s->raw_prev.y;
+        int32_t dz = (int32_t)raw.z - s->raw_prev.z;
+        int64_t diff_sq = (int64_t)dx*dx + (int64_t)dy*dy + (int64_t)dz*dz;
+        bool dynamic_peak = (mag > 1350LL*1350) || (mag < 650LL*650);
+
+        if (dynamic_peak && diff_sq >= 900LL*900) {
+            muse_motion_sample_t delta = { (int16_t)dx, (int16_t)dy, (int16_t)dz };
+            if (s->shake_count == 0) {
+                s->shake_count = 1;
+                s->shake_first_ms = now;
+                s->shake_last_ms = now;
+                s->shake_last_delta = delta;
+            } else {
+                int64_t dot = (int64_t)dx * s->shake_last_delta.x +
+                              (int64_t)dy * s->shake_last_delta.y +
+                              (int64_t)dz * s->shake_last_delta.z;
+                if (dot < 0 && (uint32_t)(now - s->shake_last_ms) >= 40) {
+                    s->shake_count++;
+                    s->shake_last_ms = now;
+                    s->shake_last_delta = delta;
+                    /* 方向反転を伴う往復動作は持ち上げインパルスと区別してシェイク判定を優先する */
+                    s->rise_pending = false;
+                    if (s->shake_count >= 3) {
+                        s->shake_count = 0;
+                        if (!s->woke) {
+                            s->woke = true;
+                            s->woke_by_shake = true;
+                            s->wake_ms = now;
+                            s->moved_ms = s->shake_first_ms;
+                            s->moving = s->settling = false;
+                            s->lowering = false;
+                            triggered = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    s->raw_prev = raw;
+    s->have_raw_prev = true;
+    return triggered;
+}
+
 bool muse_motion_update(muse_motion_core_t *s, muse_motion_sample_t raw, uint32_t now)
 {
     if (s->have_sample && (uint32_t)(now - s->last_ms) > 500) muse_motion_reset(s);
     s->have_sample = true;
     s->last_ms = now;
-    if (s->woke && (uint32_t)(now - s->wake_ms) > 1500) s->woke = false;
+    if (s->woke && (uint32_t)(now - s->wake_ms) > 1500) {
+        s->woke = false;
+        s->woke_by_shake = false;
+    }
     int64_t mag = (int64_t)raw.x*raw.x + (int64_t)raw.y*raw.y + (int64_t)raw.z*raw.z;
+    if (detect_shake(s, raw, mag, now)) {
+        return true;
+    }
     if (s->rising && (uint32_t)(now - s->rise_ms) > 1500) {
         s->rising = s->rise_pending = s->rise_woke = false;
     }
@@ -81,6 +157,7 @@ bool muse_motion_update(muse_motion_core_t *s, muse_motion_sample_t raw, uint32_
         s->moving = s->settling = false;
         if (!s->woke) {
             s->woke = true;
+            s->woke_by_shake = false;
             s->wake_ms = now;
             return true;
         }
@@ -158,6 +235,7 @@ bool muse_motion_update(muse_motion_core_t *s, muse_motion_sample_t raw, uint32_
                     wake = !s->woke;
                     if (wake) {
                         s->woke = true;
+                        s->woke_by_shake = false;
                         s->wake_ms = now;
                     }
                     s->moving = s->settling = false;

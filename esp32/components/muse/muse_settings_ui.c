@@ -2577,9 +2577,9 @@ static void build_sleep_page(lv_obj_t *tile)
         tick_rotation();
     }
 #if CONFIG_MUSE_MOTION_GESTURES
-    switch_row(list, "Lift to wake", muse_settings_lift_wake(), on_lift_sw);
+    switch_row(list, "Lift / shake wake", muse_settings_lift_wake(), on_lift_sw);
     switch_row(list, "Face-down quiet", muse_settings_face_down_quiet(), on_face_quiet_sw);
-    note(list, "Lift to wake: lift and tilt the screen toward you. "
+    note(list, "Lift / shake wake: lift and tilt the screen toward you, or shake the device. "
                "Face-down quiet silences playback until you turn it back. "
                "Motion controls use extra battery and cannot wake a powered-off device.");
 #endif

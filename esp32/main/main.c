@@ -100,6 +100,10 @@ __attribute__((constructor)) static void reserve_dma_pool(void) {
 #endif
 
 void app_main(void) {
+#if CONFIG_MUSE_BOARD_M5STACK_COREP4X
+    extern void corep4x_early_power_init(void);
+    corep4x_early_power_init();
+#endif
 #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
     sticky_power_hold();
 #endif

@@ -34,11 +34,15 @@ typedef struct {
     uint32_t lowering_ms;
     uint32_t rise_ms;
     uint32_t wake_ms;
+    uint32_t shake_first_ms, shake_last_ms;
     muse_motion_sample_t reference, previous, filtered, landing_reference;
+    muse_motion_sample_t raw_prev, shake_last_delta;
     int32_t best_progress;
     int8_t direction;
+    uint8_t shake_count;
     bool have_sample, have_reference, moving, settling, filter_valid, bad, rebase, lowering;
     bool rise_pending, rising, rise_woke, woke;
+    bool have_raw_prev, woke_by_shake;
 } muse_motion_core_t;
 
 /* Returns true once after a pickup/tilt followed by a settled viewing pose.

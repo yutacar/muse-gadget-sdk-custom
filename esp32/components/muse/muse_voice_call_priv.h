@@ -74,6 +74,9 @@ void muse_voice_call_disconnected(void);
  * stack is in PSRAM, which flash writes can't run on). */
 bool muse_voice_call_save(const char *rec);
 size_t muse_voice_call_load(char *out, size_t cap);
+/* ライブ音声通話で参加するスレッドID（Settings > Chat のサイドチャットID等）を取得する。
+ * 空文字列の場合はメインチャット扱いとなる。既定の weak 実装は空文字列を返す。 */
+void muse_voice_call_thread_id(char *out, size_t cap);
 /* With MUSE_REALTIME_VOICE_CALL_HOOKS, asked at each call's admission: whether Muse greets first, and that call's quiet
  * and length limits in seconds (0: the setting; kept within the settings' ranges, 15-1800 and 60-7200). The firmware
  * defines all three, in any of its files: there are no defaults, so an image without them fails to link. They run on

@@ -20,8 +20,9 @@
 #include "sdkconfig.h"
 
 #if CONFIG_MUSE_MOTION_GESTURES
-/* Input-task only. Returns a lift event; caller owns screen waking. */
+/* Input-task only. Returns a lift/shake event; caller owns screen waking. */
 bool muse_motion_tick(uint32_t now_ms);
+const char *muse_motion_wake_reason(void);
 bool muse_motion_active(void);
 /* Shared with the input task's sleep wait so its cadence cannot delay reads. */
 uint32_t muse_motion_poll_ms(void);

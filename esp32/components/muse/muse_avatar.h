@@ -35,6 +35,8 @@ void muse_avatar_release(const muse_avatar_image_t *image);
 /* Optional A8 from the same pinned canonical image. Clip views are opaque.
  * The caller keeps the image acquired until the last mask/strip read. */
 const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *image);
+/* 白背景の透過処理が未完了（後続リトライ待ち）かどうかを返す */
+bool muse_avatar_image_matte_pending(const muse_avatar_image_t *image);
 #endif
 #if CONFIG_MUSE_PIXEL_AVATAR
 /* Read metadata from the same pinned canonical image, never a newer global

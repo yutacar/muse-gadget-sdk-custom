@@ -55,6 +55,12 @@ void muse_pixel_avatar_journal_changed(void);
  * generation stays until a probe finds the owner actually changed. */
 void muse_pixel_avatar_invalidate(void);
 void muse_pixel_avatar_clear(void);
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+/* 新しい静止画や透過マスクが公開されたことをピクセルワーカーへ通知する */
+void muse_pixel_avatar_still_updated(void);
+/* 設定画面の「更新」操作時に、現在の My Muse 静止画からピクセルアートを強制再生成する */
+void muse_pixel_avatar_request_resynth(void);
+#endif
 #if CONFIG_LV_USE_SNAPSHOT
 /* Private validation flag suppresses initial autojoin as well as the keeper.
  * Only a snapshot build exposes the USB command; production builds omit it. */

@@ -49,6 +49,7 @@ void muse_display_set_turn(unsigned turn) { atomic_store(&s_turn, turn); }
 
 bool muse_motion_active(void) { return atomic_load(&s_active); }
 bool muse_motion_quiet(void) { return atomic_load(&s_quiet); }
+const char *muse_motion_wake_reason(void) { return s_core.woke_by_shake ? "shake" : "lift"; }
 uint32_t muse_motion_poll_ms(void)
 {
     return muse_settings_lift_wake() ? 50 : muse_state_asleep() ? 250 : 100;
@@ -84,7 +85,9 @@ bool muse_motion_tick(uint32_t now)
          * that explicit action. Start the next pickup from the current pose. */
         s_core.moving = s_core.settling = false;
         s_core.rising = s_core.rise_pending = s_core.rise_woke = false;
-        s_core.woke = false;
+        s_core.woke = s_core.woke_by_shake = false;
+        s_core.shake_count = 0;
+        s_core.have_raw_prev = false;
         if (s_core.have_reference) s_core.rebase = true;
     }
     s_was_asleep = asleep;

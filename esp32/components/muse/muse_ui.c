@@ -88,6 +88,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #endif
 #if CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_pixel_avatar.h"
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+#include "muse_personal_pixel.h"
+#endif
 #endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
 #include "muse_avatar_motion.h"
@@ -907,6 +910,9 @@ static uint32_t s_pixel_mode_since_ms PIXEL_UI_PSRAM;
 static uint8_t s_pixel_mode_plus1 PIXEL_UI_PSRAM;
 static float s_pixel_last_happy PIXEL_UI_PSRAM;
 static bool s_pixel_visible PIXEL_UI_PSRAM;
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+static bool s_personal_style_valid PIXEL_UI_PSRAM;
+#endif
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 static uint16_t s_strip_background[STRIPS];
@@ -1130,6 +1136,15 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     for (int i = 0; i < STRIPS; i++) {
 #if CONFIG_MUSE_PIXEL_AVATAR
         if (s_strips[i] == dsc->user_data && s_strip_pixels[i]) {
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+            if (s_personal_style_valid && muse_personal_pixel_is_style_pack(&s_strip_pixels[i]->pack)) {
+                muse_personal_pixel_set_size(dsc->header.w);
+                muse_personal_pixel_scale((uint16_t *)buf->data,
+                    buf->header.stride / sizeof(uint16_t), full->x1, full->x2, y1, y2);
+                personal = true;
+                break;
+            }
+#endif
             personal = muse_pixel_art_blit(&s_strip_pixels[i]->pack,dsc->header.w,
                 &s_strip_pixel_pose[i],s_strip_background[i],(uint16_t *)buf->data,
                 buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
@@ -1427,7 +1442,8 @@ static void build_button_icons(lv_obj_t *face)
     set_mic_color(COLOR_DIM);
     if (muse_board->touch_talk) {
         lv_obj_add_flag(s_mic_icon, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_ext_click_area(s_mic_icon, 12);
+        /* 高解像度タッチパネルでは画面隅のマイクアイコンを確実にタップできるよう判定領域を広げる */
+        lv_obj_set_ext_click_area(s_mic_icon, s_w >= 460 ? 24 : 12);
         for (uint32_t i = 0; i < lv_obj_get_child_count(s_mic_icon); i++) {
             lv_obj_remove_flag(lv_obj_get_child(s_mic_icon, i), LV_OBJ_FLAG_CLICKABLE);
         }
@@ -5221,6 +5237,25 @@ static void frame_tick_body(void)
     bool pixel_drawn=false;
     const muse_pixel_avatar_t *pixel=muse_pixel_avatar_acquire();
     if(pixel) {
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+        bool is_live_style=muse_personal_pixel_is_style_pack(&pixel->pack);
+        s_personal_style_valid=is_live_style;
+        if(is_live_style) {
+            /* 実アバター 64x64 スプライトを Built-in 風オーラ・0.72倍グリッド付きで毎フレーム描画 */
+#if CONFIG_MUSE_UI_THEME
+            muse_personal_pixel_set_background(muse_theme_background());
+#else
+            muse_personal_pixel_set_background(0);
+#endif
+            muse_personal_pixel_set_size(s_muse_src.header.w);
+            muse_personal_pixel_render(&pixel->pack,&pose);
+            s_pixel_revision=pixel->revision;
+            s_pixel_visible=true;pixel_drawn=true;render_builtin=false;
+            lv_obj_invalidate(s_canvas);
+            muse_pixel_avatar_release(pixel);
+        } else
+#endif
+        {
         uint32_t pixel_now=(uint32_t)(esp_timer_get_time()/1000);
         uint32_t happy_seq=muse_state_happy_seq();
         if(happy_seq!=s_pixel_happy_seq || pose.happy>s_pixel_last_happy+0.1f) {
@@ -5262,8 +5297,12 @@ static void frame_tick_body(void)
             s_pixel_visible=true;pixel_drawn=true;render_builtin=false;
         }
         muse_pixel_avatar_release(pixel);
+        }
     } else if(s_pixel_visible) {
         s_pixel_visible=false;s_pixel_playback.initialized=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+        s_personal_style_valid=false;
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
         s_avatar_visible=false;
 #endif

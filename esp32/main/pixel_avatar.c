@@ -12,6 +12,10 @@
 #if CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_pixel_avatar.h"
 #include "muse_avatar.h"
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+#include "pixel_avatar_synth.h"
+#include "muse_personal_pixel.h"
+#endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
 #include "muse_avatar_motion.h"
 #endif
@@ -72,6 +76,9 @@ static bool pixel_source(void) {return true;}
 #define CACHE_HEADER 48
 #define JOB_RELOAD 1u
 #define JOB_CLEAR 2u
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+#define JOB_SYNTH 4u
+#endif
 #define RESERVE (1024*1024)
 #define OWNER_TEXT_MAX 4096
 #define CACHE_WAIT_MS 5000
@@ -524,7 +531,11 @@ void muse_pixel_avatar_invalidate(void) {
 }
 void muse_pixel_avatar_source_changed(void) {
     portENTER_CRITICAL(&s_guard);s_epoch++;model_t *old=replace_locked(NULL);portEXIT_CRITICAL(&s_guard);
-    release_model(old);atomic_fetch_or(&s_jobs,JOB_RELOAD);kick();
+    release_model(old);
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+    atomic_fetch_and(&s_jobs,~(unsigned)JOB_SYNTH);
+#endif
+    atomic_fetch_or(&s_jobs,JOB_RELOAD);kick();
 }
 bool muse_pixel_avatar_local_source(void) {return atomic_load(&s_local_source);}
 bool muse_pixel_avatar_set_enabled(bool enabled) {
@@ -546,9 +557,90 @@ bool muse_pixel_avatar_select_local_source(bool local) {
 void muse_pixel_avatar_clear(void) {
     portENTER_CRITICAL(&s_guard);
     s_clear_pending=true;s_have_identity=false;s_identity_required=false;s_clear_epoch=++s_epoch;model_t *old=replace_locked(NULL);
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+    atomic_fetch_and(&s_jobs,~(unsigned)JOB_SYNTH);
+#endif
     atomic_fetch_or(&s_jobs,JOB_CLEAR|JOB_RELOAD);
     portEXIT_CRITICAL(&s_guard);release_model(old);kick();
 }
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+void muse_pixel_avatar_still_updated(void) {
+    atomic_fetch_or(&s_jobs,JOB_RELOAD);
+    kick();
+}
+void muse_pixel_avatar_request_resynth(void) {
+    atomic_fetch_or(&s_jobs,JOB_RELOAD|JOB_SYNTH);
+    kick();
+}
+static void *synth_psram_alloc(size_t size) {
+    return heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+}
+static void synth_psram_free(void *ptr) {
+    heap_caps_free(ptr);
+}
+/* 現在の My Muse 静止画（透過マスク付き）から動きのある MSPIX02 パックを生成し、保存・即時適用する */
+static bool synth_from_still_locked(const uint8_t owner[32],unsigned epoch,bool *retry_soon) {
+    *retry_soon=false;
+    const muse_avatar_image_t *img=muse_avatar_acquire();
+    if(!img) {*retry_soon=true;return false;}
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    if(muse_avatar_image_matte_pending(img)) {
+        muse_avatar_release(img);
+        *retry_soon=true;
+        return false;
+    }
+#endif
+    uint8_t img_key[32];
+    if(!muse_avatar_copy_image_key(img,img_key)) {
+        muse_avatar_release(img);
+        *retry_soon=true;
+        return false;
+    }
+    portENTER_CRITICAL(&s_guard);
+    bool match=context_locked(epoch,owner) && s_have_identity && !memcmp(img_key,s_identity,32);
+    portEXIT_CRITICAL(&s_guard);
+    if(!match) {
+        muse_avatar_release(img);
+        *retry_soon=true;
+        return false;
+    }
+    bool aside=clip_aside(MUSE_PIXEL_PACK_MAX+RESERVE);
+    bool room=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=MUSE_PIXEL_PACK_MAX+RESERVE;
+    if(!room) {
+        clip_back(aside);
+        muse_avatar_release(img);
+        return false;
+    }
+    const uint8_t *alpha=NULL;
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    alpha=muse_avatar_image_alpha(img);
+#endif
+    size_t pack_size=0;
+    uint8_t *pack_bytes=muse_pixel_synth_from_still(img->data.pixels,alpha,
+        img->data.width,img->data.height,img_key,&pack_size,
+        synth_psram_alloc,synth_psram_free);
+    muse_avatar_release(img);
+    clip_back(aside);
+    if(!pack_bytes || !pack_size)return false;
+
+    bool invalid=false;
+    model_t *model=new_model(pack_bytes,pack_size,owner,false,&invalid);
+    if(!model) {heap_caps_free(pack_bytes);return false;}
+    bool saved=cache_save_locked(pack_bytes,pack_size,owner,epoch,false);
+    if(!saved) {release_model(model);return false;}
+    if(!publish_current(model,epoch,true)) {release_model(model);return false;}
+    atomic_fetch_add(&s_installs,1);
+    say_no_pack(NULL);
+    muse_personal_sprite_meta_t meta={0};
+    bool has_meta=muse_personal_sprite_read_meta(&model->view.pack,&meta);
+    printf("pixel: auto-synthesized %ux%u animated pack (%u bytes, flags=0x%x, crown=%u, outfit=%u..%u)\n",
+           model->view.pack.width,model->view.pack.height,(unsigned)pack_size,
+           has_meta?(unsigned)meta.flags:0u,has_meta?(unsigned)meta.crown_pixels:0u,
+           has_meta?(unsigned)meta.outfit_top:0u,has_meta?(unsigned)meta.outfit_bot:0u);
+    muse_state_poke();
+    return true;
+}
+#endif
 static bool remove_cache_file(const char *path) {return !unlink(path) || errno==ENOENT;}
 /* A single production iteration is also exercised by a fake scheduler in host
  * tests. It is not a test-only implementation or an alternate restore path. */
@@ -653,6 +745,24 @@ static void worker_step(worker_state_t *state) {
     }
 #endif
     if(changed) {state->next=0;state->delay_s=1;}
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+    bool force_synth=!local && (jobs&JOB_SYNTH)!=0;
+    if(can_load && force_synth) {
+        if(busy()) {
+            /* 通話・応答中は待機し、終了後に再生成を実行する */
+            atomic_fetch_or(&s_jobs,JOB_SYNTH);
+        } else {
+            bool retry_soon=false;
+            atomic_store(&s_status,"Generating pixel art");
+            if(synth_from_still_locked(owner,epoch,&retry_soon)) {
+                loaded=true;state->next=0;state->delay_s=1;
+            } else if(retry_soon) {
+                atomic_fetch_or(&s_jobs,JOB_SYNTH);
+                state->next=esp_timer_get_time()+1000000;
+            }
+        }
+    }
+#endif
     if(can_load && !loaded && !busy() && esp_timer_get_time()>=state->next) {
         bool absent;model_t *model=cache_load_locked(owner,local,&absent);
         if(!model && absent)atomic_store(&s_nopack,true);   /* the parking worker stops looking until a job */
@@ -679,6 +789,17 @@ static void worker_step(worker_state_t *state) {
                 release_model(model);
             }
         }
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+        if(!loaded && !local && !busy()) {
+            bool retry_soon=false;
+            atomic_store(&s_status,"Generating pixel art");
+            if(synth_from_still_locked(owner,epoch,&retry_soon)) {
+                loaded=true;state->delay_s=1;
+            } else if(retry_soon) {
+                state->delay_s=1;
+            }
+        }
+#endif
         state->next=esp_timer_get_time()+(int64_t)state->delay_s*1000000;
         if(state->delay_s<30)state->delay_s=state->delay_s<15?state->delay_s*2:30;
     }
@@ -832,7 +953,13 @@ void muse_pixel_avatar_start(void) {
     char selected[8]={0},source[8]={0};config_get_str("pixel_style",selected,sizeof(selected));
     config_get_str("pix_pack_src",source,sizeof(source));
     atomic_store(&s_local_source,!strcmp(source,"local"));
-    atomic_store(&s_selected,!strcmp(selected,"1"));atomic_store(&s_ready,true);kick();
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+    /* 設定未保存時は My Muse で自動的にピクセルアートを有効化する（明示的な "0" は維持） */
+    atomic_store(&s_selected,selected[0]=='\0'?true:!strcmp(selected,"1"));
+#else
+    atomic_store(&s_selected,!strcmp(selected,"1"));
+#endif
+    atomic_store(&s_ready,true);kick();
 }
 static bool parse_hex(const char *text,uint8_t out[32]) {
     if(strlen(text)!=64)return false;
@@ -999,6 +1126,12 @@ bool muse_pixel_avatar_console(const char *line) {
         if(ok) {muse_state_set_asleep(false);muse_state_poke();}
         printf("@pixel_setting %s\n",ok?"ok":"error");return true;
     }
+#if CONFIG_MUSE_PIXEL_AVATAR_AUTO_SYNTH
+    if(!strcmp(line,"pixel.resynth")) {
+        muse_pixel_avatar_request_resynth();
+        printf("@pixel_resynth ok\n");return true;
+    }
+#endif
     if(!strcmp(line,"pixel.source=local") || !strcmp(line,"pixel.source=avatar")) {
         bool ok=muse_pixel_avatar_select_local_source(!strcmp(line,"pixel.source=local"));
         printf("@pixel_source %s\n",ok?"ok":"error");return true;

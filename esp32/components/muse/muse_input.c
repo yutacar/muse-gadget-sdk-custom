@@ -2357,7 +2357,7 @@ static void input_task(void *arg)
     for (;;) {
 #if CONFIG_MUSE_MOTION_GESTURES
         if (muse_motion_tick((uint32_t)(esp_timer_get_time() / 1000))) {
-            set_asleep(false, "lift");
+            set_asleep(false, muse_motion_wake_reason());
         }
 #endif
         uint32_t up[PRESS_KEYS];

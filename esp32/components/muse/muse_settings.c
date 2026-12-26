@@ -96,7 +96,13 @@ static atomic_bool s_voice_notes;
 #if CONFIG_MUSE_SCREEN_ROTATION
 static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright;
 #endif
-static atomic_bool s_lift_wake, s_face_down_quiet;
+#if CONFIG_MUSE_BOARD_M5STACK_COREP4X
+/* CoreP4X では初期状態から持ち上げ・シェイク起動を有効にする */
+static atomic_bool s_lift_wake = true;
+#else
+static atomic_bool s_lift_wake;
+#endif
+static atomic_bool s_face_down_quiet;
 #endif
 #if CONFIG_MUSE_APP_VIEW
 static bool s_apps_on;
