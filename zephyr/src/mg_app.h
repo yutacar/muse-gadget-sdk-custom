@@ -126,6 +126,8 @@ const struct gpio_dt_spec *mg_board_update_key_pin(void);
  * ready cue output shows no prompt's cue, so no prompt ever shows. */
 bool mg_board_cue_ready(void);
 int mg_board_cue_set(bool on);
+/* ボード独自のバイブレーション出力（弱シンボル、未実装時はLEDのみ動作）。 */
+void mg_board_buzz(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume);
 /* The board's own update path is live on this connection (weak, false): its
  * transfer moving, or a press admitted it, never its prompt alone
  * (mg_reach_update_live()); the link then counts as reachable

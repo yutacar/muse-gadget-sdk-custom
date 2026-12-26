@@ -1224,6 +1224,14 @@ __weak bool mg_board_press_take(bool real, bool injected_counts)
 	return false;
 }
 
+/* ボード固有の PTT 割り込みフック（専用サイドチャット送信等）。
+ * true を返すと標準のメインチャット向け PTT 送信を抑止する。 */
+__weak bool mg_board_ptt_intercept(bool pressed)
+{
+	ARG_UNUSED(pressed);
+	return false;
+}
+
 static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm, uint32_t up_show);
 
 #if defined(CONFIG_MG_TAP_TO_TALK)
@@ -1402,6 +1410,9 @@ static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm, ui
 			 * so the phone picks the gadget up at once. */
 			mg_transport_adv_boost();
 		}
+		if (mg_board_ptt_intercept(true)) {
+			return;
+		}
 		bool ptt = mg_settings_get()->push_to_talk_enabled;
 
 		if (c.connected && c.ready && ptt && !mg_core_output_ok()) {
@@ -1462,6 +1473,9 @@ routed:
 	}
 
 	/* Released. */
+	if (mg_board_ptt_intercept(false)) {
+		return;
+	}
 	(void)k_work_cancel_delayable(&hold_work);
 	if (!c.held) {
 		/* A tap: nothing sent, nothing kept. */

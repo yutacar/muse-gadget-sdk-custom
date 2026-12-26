@@ -1,0 +1,10 @@
+/* 診断ビルド用オーバーレイ: USB CDC ACM コンソールを有効化して起動ログを確認 */
+/ {
+	chosen {
+		zephyr,console = &cdc_acm_uart;
+	};
+};
+
+&usbd {
+	status = "okay";
+};

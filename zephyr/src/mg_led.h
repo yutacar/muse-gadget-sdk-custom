@@ -52,6 +52,9 @@ void mg_led_set_link(enum mg_led_link link);
 /* Logs "mg.face: <name>" with why (may be NULL). */
 void mg_led_set_face(enum mg_led_face face, const char *why);
 enum mg_led_face mg_led_face(void);
+/* 現在の LED フラグおよびリンク状態（ボードの OLED 表示等から参照）。 */
+uint32_t mg_led_flags(void);
+enum mg_led_link mg_led_link_state(void);
 /* A one-shot cue (setup done, clip kept / not kept). */
 void mg_led_event(enum mg_led_event e);
 /* A device command's LED (device.led): on or dark for duration_ms, under a

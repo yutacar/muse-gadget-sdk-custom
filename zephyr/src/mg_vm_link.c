@@ -411,6 +411,19 @@ void mg_vm_link_test_keepalive(uint32_t ms)
 	}
 }
 
+__weak void mg_board_vm_link_open(void)
+{
+}
+
+__weak void mg_board_vm_link_close(void)
+{
+}
+
+__weak void mg_board_vm_link_rx(const struct mg_env_frame *f)
+{
+	ARG_UNUSED(f);
+}
+
 void mg_vm_link_open(void)
 {
 	static const char verb[] = "POST", path[] = "/link-control";
@@ -443,6 +456,7 @@ void mg_vm_link_open(void)
 		k_work_reschedule_for_queue(mg_app_wq(), &keepalive_work,
 					    K_MSEC(MIN(TICK_MS, keepalive_ms)));
 	}
+	mg_board_vm_link_open();
 }
 
 void mg_vm_link_close(void)
@@ -452,6 +466,7 @@ void mg_vm_link_close(void)
 	(void)k_work_cancel_delayable(&reopen_work);
 	(void)k_work_cancel_delayable(&keepalive_work);
 	memset(&l, 0, sizeof(l));
+	mg_board_vm_link_close();
 }
 
 void mg_vm_link_disconnected(void)
@@ -751,11 +766,8 @@ void mg_vm_link_rx(const uint8_t *msg, size_t len)
 		return;
 	}
 	if (f.stream_id != CTRL_STREAM) {
-		/* No other streams yet: a Wi-Fi gadget's GET /fs/raw and the
-		 * like would be routed here. Taken and logged (the relay's
-		 * placeholder): its bytes are given back like any other. */
-		LOG_INF("mg.link: in: frame kind %d on stream %lld, %u B body: no handler yet",
-			(int)f.kind, (long long)f.stream_id, (unsigned int)f.body.n);
+		/* /link-control 以外のストリーム（専用サイドチャット等）はボードフックへ委譲 */
+		mg_board_vm_link_rx(&f);
 		return;
 	}
 	switch (f.kind) {

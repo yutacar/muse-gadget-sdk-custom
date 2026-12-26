@@ -69,12 +69,12 @@ void mg_usb_arm_wake(bool on_plug)
 
 #else
 
-int mg_usb_present(void)
+__weak int mg_usb_present(void)
 {
 	return -ENOTSUP;
 }
 
-void mg_usb_arm_wake(bool on_plug)
+__weak void mg_usb_arm_wake(bool on_plug)
 {
 	(void)on_plug;
 }

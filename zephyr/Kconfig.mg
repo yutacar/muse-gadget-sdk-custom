@@ -849,9 +849,15 @@ config MG_BATTERY_ADC
 	help
 	  Without it, Battery Level reads 100.
 
+config MG_BATTERY_BOARD
+	bool "ボード独自のバッテリー電圧取得（mg_battery_read_mv()）を使用"
+	depends on !MG_BATTERY_ADC
+	help
+	  PMIC 等からボード独自実装の mg_battery_read_mv() でバッテリー電圧（mV）を取得します。
+
 config MG_BATTERY_SHUTDOWN_MV
 	int "Power off cleanly at this battery voltage (mV)"
-	depends on MG_BATTERY_ADC
+	depends on MG_BATTERY_ADC || MG_BATTERY_BOARD
 	default 3300
 	help
 	  Two readings in a row at or under this voltage (with
@@ -904,6 +910,7 @@ config MG_NUS
 	default y
 	select BT_ZEPHYR_NUS
 	select RING_BUFFER
+	select LOG_OUTPUT if LOG
 
 config MG_SETTINGS_KEEP_ON_READ_ERROR
 	bool

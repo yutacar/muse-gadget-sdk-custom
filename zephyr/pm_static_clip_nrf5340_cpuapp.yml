@@ -1,0 +1,78 @@
+# Seeed Studio reSpeaker Clip (nRF5340) 向け Static Partition Manager 定義
+#
+# 内部フラッシュ（MCUboot 88KB + app 936KB）および外部フラッシュの OTA スロット配置は
+# 工場出荷時 MCUboot（Seeed-Studio/reSpeaker_Clip）と 1 バイトも違わず完全一致させる。
+# 外部フラッシュ 0x130000 以降のユーザー領域を ZMS 設定保存とオフラインクリップ用に割り当てる。
+
+# ============================================================
+# 内部フラッシュ (flash_primary: 1MB) - 工場出荷時と完全一致
+# ============================================================
+mcuboot:
+  address: 0x0
+  size: 0x16000
+  region: flash_primary
+
+mcuboot_pad:
+  address: 0x16000
+  size: 0x200
+  region: flash_primary
+
+app:
+  address: 0x16200
+  size: 0xe9e00
+  region: flash_primary
+
+mcuboot_primary:
+  orig_span: &id001
+  - mcuboot_pad
+  - app
+  span: *id001
+  address: 0x16000
+  size: 0xea000
+  region: flash_primary
+
+mcuboot_primary_app:
+  orig_span: &id002
+  - app
+  span: *id002
+  address: 0x16200
+  size: 0xe9e00
+  region: flash_primary
+
+# ============================================================
+# RAM フラッシュ (ネットワークコア primary slot)
+# ============================================================
+mcuboot_primary_1:
+  address: 0x0
+  size: 0x40000
+  device: flash_ctrl
+  region: ram_flash
+
+# ============================================================
+# 外部 SPI フラッシュ (PY25Q64H: 8MB)
+# ============================================================
+mcuboot_secondary:
+  address: 0x0
+  size: 0xf0000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash
+
+mcuboot_secondary_1:
+  address: 0xf0000
+  size: 0x40000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash
+
+# ZMS 設定・ペアリング情報保存領域 (128KB, 4KBセクタ x 32 / 64KBでも2セクタ)
+settings_storage:
+  address: 0x130000
+  size: 0x20000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash
+
+# オフライン音声クリップ保存領域 (1MB, LC3 16kbps で約8.5分)
+audio_queue_partition:
+  address: 0x150000
+  size: 0x100000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash

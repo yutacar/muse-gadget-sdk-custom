@@ -50,7 +50,7 @@
 #if defined(CONFIG_MG_AUDIO_QUEUE)
 #include "mg_queue.h"
 #endif
-#if defined(CONFIG_MG_BATTERY_ADC)
+#if defined(CONFIG_MG_BATTERY_ADC) || defined(CONFIG_MG_BATTERY_BOARD)
 #include "mg_battery.h"
 #endif
 
@@ -112,7 +112,7 @@ static void battery_fn(struct k_work *w)
 	const struct mg_battery_state *b = mg_power_battery();
 
 	ARG_UNUSED(w);
-#if defined(CONFIG_MG_BATTERY_ADC)
+#if defined(CONFIG_MG_BATTERY_ADC) || defined(CONFIG_MG_BATTERY_BOARD)
 	uint32_t ev = mg_power_reading(mg_battery_read_mv(), k_uptime_get_32());
 
 	LOG_DBG("battery %d mV, %u%%", b->mv, b->percent);
@@ -417,7 +417,7 @@ int main(void)
 #if defined(CONFIG_MG_NUS)
 	mg_nus_init();
 #endif
-#if defined(CONFIG_MG_BATTERY_ADC)
+#if defined(CONFIG_MG_BATTERY_ADC) || defined(CONFIG_MG_BATTERY_BOARD)
 	mg_power_set_shutdown_mv(CONFIG_MG_BATTERY_SHUTDOWN_MV);
 #endif
 	k_work_init_delayable(&battery_work, battery_fn);

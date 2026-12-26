@@ -420,6 +420,16 @@ enum mg_led_face mg_led_face(void)
 	return atomic_get(&face);
 }
 
+uint32_t mg_led_flags(void)
+{
+	return (uint32_t)atomic_get(&flags);
+}
+
+enum mg_led_link mg_led_link_state(void)
+{
+	return (enum mg_led_link)atomic_get(&link);
+}
+
 void mg_led_command(enum mg_led_command c, uint32_t duration_ms)
 {
 	atomic_set(&command_ms, (atomic_val_t)duration_ms);
@@ -440,14 +450,20 @@ void mg_led_event(enum mg_led_event e)
 	kick();
 }
 
+__weak void mg_board_buzz(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume)
+{
+	ARG_UNUSED(freq_hz);
+	ARG_UNUSED(duration_ms);
+	ARG_UNUSED(volume);
+}
+
 void mg_led_buzz(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume)
 {
-	/* No buzzer on this board: the LED lights for the buzz duration.
-	 * Frequency and volume are accepted and stored but have no effect. */
-	ARG_UNUSED(freq_hz);
+	/* バイブレーション搭載ボード向けにフックを呼び出す。 */
 	if (volume == 0) {
 		return;
 	}
+	mg_board_buzz(freq_hz, duration_ms, volume);
 	atomic_set(&buzz_ms, duration_ms);
 	atomic_set(&buzz_new, 1);
 	k_work_reschedule(&tick, K_NO_WAIT);

@@ -29,6 +29,11 @@
 
 LOG_MODULE_REGISTER(mg_queue, CONFIG_MG_LOG_LEVEL);
 
+/* NCS v3.3.0 (Zephyr 4.3.99 + Partition Manager) 互換フォールバック */
+#if !defined(PARTITION_ID)
+#define PARTITION_ID(label) FIXED_PARTITION_ID(label)
+#endif
+
 #if defined(CONFIG_MG_QUEUE_IN_SLOT1)
 /* MCUboot's secondary slot, shared with OTA (mg_queue.h). */
 #define QUEUE_ID PARTITION_ID(slot1_partition)

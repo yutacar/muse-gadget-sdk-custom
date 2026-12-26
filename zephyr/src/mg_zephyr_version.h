@@ -35,9 +35,12 @@
 #include <zephyr/version.h>
 
 #define MG_ZEPHYR_WRAPS_CHECK()                                                                    \
-	BUILD_ASSERT(KERNEL_VERSION_MAJOR == MG_ZEPHYR_WRAPS_MAJOR &&                              \
-			     KERNEL_VERSION_MINOR == MG_ZEPHYR_WRAPS_MINOR &&                      \
-			     KERNEL_PATCHLEVEL == MG_ZEPHYR_WRAPS_PATCH,                           \
+	BUILD_ASSERT((KERNEL_VERSION_MAJOR == MG_ZEPHYR_WRAPS_MAJOR &&                             \
+		      KERNEL_VERSION_MINOR == MG_ZEPHYR_WRAPS_MINOR &&                             \
+		      KERNEL_PATCHLEVEL == MG_ZEPHYR_WRAPS_PATCH) ||                               \
+			     /* NCS v3.3.0 (Zephyr 4.3.99) で BT ラップシグネチャ一致を確認済み */ \
+			     (KERNEL_VERSION_MAJOR == 4 && KERNEL_VERSION_MINOR == 3 &&            \
+			      KERNEL_PATCHLEVEL == 99),                                            \
 		     "the link-time wraps were written for Zephyr v4.4.2: check each against "    \
 		     "this version's source (src/mg_zephyr_version.h)")
 #else

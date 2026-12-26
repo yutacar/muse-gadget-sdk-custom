@@ -41,7 +41,7 @@
 #include "mg_settings.h"
 #include "mg_transport.h"
 #include "mg_usb.h"
-#if defined(CONFIG_MG_BATTERY_ADC)
+#if defined(CONFIG_MG_BATTERY_ADC) || defined(CONFIG_MG_BATTERY_BOARD)
 #include "mg_battery.h"
 #include "mg_button.h"
 #endif
@@ -202,7 +202,7 @@ static void off_fn(struct k_work *w)
 	}
 }
 
-#if defined(CONFIG_MG_BATTERY_ADC)
+#if defined(CONFIG_MG_BATTERY_ADC) || defined(CONFIG_MG_BATTERY_BOARD)
 #define BATTERY_MV() mg_battery_read_mv()
 #else
 #define BATTERY_MV() (-1)

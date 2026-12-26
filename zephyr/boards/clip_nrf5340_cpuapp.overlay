@@ -1,0 +1,73 @@
+/*
+ * Seeed Studio reSpeaker Clip (nRF5340) 向け Muse Gadget 超省電力オーバーレイ
+ *
+ * バッテリー長時間駆動（8時間持ち歩き84%残クラス）を実現するため、
+ * 不要な周辺機器（Wi-Fi nRF7002 / RFスイッチ / SDカード / デバッグUART / USBD）
+ * を完全に無効化し、物理アクションボタン（P1.15）を標準 gpio-keys として構成する。
+ */
+
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+/ {
+	aliases {
+		/* 標準 gpio-keys としてトークボタン（sw0）を割り当て */
+		sw0 = &clip_talk_key;
+		/* mg_audio_dmic / ボード音声ソース用に PDM0 を参照 */
+		dmic-dev = &pdm0;
+	};
+
+	clip_keys: gpio-keys {
+		compatible = "gpio-keys";
+		debounce-interval-ms = <30>;
+		no-disconnect;
+
+		clip_talk_key: talk_key {
+			gpios = <&gpio1 15 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			label = "Talk";
+			zephyr,code = <INPUT_KEY_ENTER>;
+		};
+	};
+};
+
+/* Seeed 独自の gpio-button ドライバを無効化し、上記の gpio-keys へ一本化 */
+&usr_btn {
+	status = "disabled";
+};
+
+/* デバッグ UART コンソールを無効化（待機時 ~570uA のリーク電流を削減） */
+&uart0 {
+	status = "disabled";
+};
+
+/* アプリ起動中の USB デバイスを無効化（MCUboot Recovery Mode の USB DFU には影響なし） */
+&usbd {
+	status = "disabled";
+};
+
+/* nRF7002 Wi-Fi チップおよび QSPI バスを完全無効化（BLE-only 超省電力構成） */
+&nrf70 {
+	status = "disabled";
+};
+
+&qspi {
+	status = "disabled";
+};
+
+/* Wi-Fi 共存ピンを無効化（rfsw_reg は BLE アンテナ経路保護のため公式通り維持） */
+&nrf_radio_coex {
+	status = "disabled";
+};
+
+/* microSD カードスロットおよび SPI4 を無効化（LDO2 は boot-off のまま維持） */
+&sdhc0 {
+	status = "disabled";
+};
+
+&spi4 {
+	status = "disabled";
+};
+
+/* バッテリー読み取りは nPM1300 PMIC 経由のため ADC は無効化 */
+&adc {
+	status = "disabled";
+};

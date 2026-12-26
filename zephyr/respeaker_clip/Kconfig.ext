@@ -1,0 +1,7 @@
+# Seeed Studio reSpeaker Clip 向けボード拡張オプション
+
+config MG_RESPEAKER_CLIP
+	bool "Seeed Studio reSpeaker Clip ボード拡張（PDM電源ゲート・nPM1300・省電力OLED・バイブ）"
+	default y if BOARD_CLIP_NRF5340_CPUAPP
+	help
+	  reSpeaker Clip 固有の省電力ハードウェア制御フックを有効化します。
