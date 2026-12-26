@@ -14,7 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Muse Gadgets
+# Muse Gadgets (Custom Fork)
+
+> **Custom Hardware Ports & Extensions** (forked from [`meta/muse-gadget-sdk`](https://github.com/meta/muse-gadget-sdk))
+>
+> | Custom Device | Stack | Highlights | Guide |
+> |---|---|---|---|
+> | **M5Stack CoreP4X** (+ Stamp-AddOn C6 Wi-Fi 6) | ESP32-P4 (ESP-IDF) | 480×480 MIPI-DSI, 6-axis IMU lift/shake wake, Japanese CJK font, on-device My Muse animated pixel avatar synthesis, live voice call side-chat routing | [`esp32/devices/m5stack-corep4x.md`](esp32/devices/m5stack-corep4x.md) |
+> | **Seeed Studio reSpeaker Clip** | nRF5340 (Zephyr / NCS 3.3) | Ultra-low-power BLE-only (Wi-Fi/SD/UART/USB off, PDM power-gated, OLED auto-suspend), BLE-relayed dedicated side-chat voice notes, animated standard Pixel Muse on 88×48 OLED | [`zephyr/respeaker_clip/README.md`](zephyr/respeaker_clip/README.md) |
+>
+> ---
 
 <p align="center">
   <picture>
