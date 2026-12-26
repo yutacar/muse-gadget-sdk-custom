@@ -130,6 +130,30 @@ void mg_board_buzz(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume)
  * nPM1300 バッテリー電圧・USB VBUS 検出
  * ============================================================================ */
 
+/*
+ * nPM1300 の VBUS 接続状態（USB / 充電ドック給電の有無）を取得する。
+ *
+ * 注意: sensor_channel_get(SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS) は
+ * VBUSINSTATUS レジスタの生ビットフィールド（未接続時の低電圧ビット等を含む）
+ * を返すため、非ゼロ判定すると未接続でも真になる。必ずドライバ内で
+ * PRESENT ビット（Bit 0）のみをマスクする sensor_attr_get を使用する。
+ */
+static int clip_read_vbus_present(void)
+{
+	struct sensor_value val;
+	int err;
+
+	if (!device_is_ready(charger_dev)) {
+		return -ENODEV;
+	}
+	err = sensor_attr_get(charger_dev, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS,
+			      SENSOR_ATTR_NPM13XX_CHARGER_VBUS_PRESENT, &val);
+	if (err < 0) {
+		return err;
+	}
+	return (val.val1 != 0) ? 1 : 0;
+}
+
 int mg_battery_read_mv(void)
 {
 	struct sensor_value val;
@@ -148,31 +172,22 @@ int mg_battery_read_mv(void)
 	}
 	int mv = val.val1 * 1000 + val.val2 / 1000;
 
-	/* 同一サンプルから VBUS 接続状態もキャッシュし、OLED 描画時の不要な I2C 通信を省く */
-	if (sensor_channel_get(charger_dev, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS, &val) == 0) {
-		atomic_set(&cached_usb_present, (val.val1 != 0) ? 1 : 0);
+	/* 電圧計測時に VBUS 接続状態もキャッシュし、OLED 描画時の不要な I2C 通信を省く */
+	int vbus = clip_read_vbus_present();
+
+	if (vbus >= 0) {
+		atomic_set(&cached_usb_present, vbus);
 	}
 	return mv;
 }
 
 int mg_usb_present(void)
 {
-	struct sensor_value val;
-	int err;
+	int present = clip_read_vbus_present();
 
-	if (!device_is_ready(charger_dev)) {
+	if (present < 0) {
 		return -ENOTSUP;
 	}
-	err = sensor_sample_fetch(charger_dev);
-	if (err < 0) {
-		return -ENOTSUP;
-	}
-	err = sensor_channel_get(charger_dev, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS, &val);
-	if (err < 0) {
-		return -ENOTSUP;
-	}
-	int present = (val.val1 != 0) ? 1 : 0;
-
 	atomic_set(&cached_usb_present, present);
 	return present;
 }
