@@ -283,6 +283,10 @@ static void oled_render_now(bool dot_on)
 		mood = CLIP_MUSE_MOOD_THINKING;
 		line1 = "SENDING";
 		line2 = "SIDECHAT";
+	} else if (clip_side_chat_is_no_voice()) {
+		mood = CLIP_MUSE_MOOD_IDLE;
+		line1 = "NO VOICE";
+		line2 = "CANCELED";
 	} else if (act == MG_AUDIO_RECORDING || (f & MG_LED_RECORDING)) {
 		mood = CLIP_MUSE_MOOD_TALKING;
 		line1 = "REC OFF";

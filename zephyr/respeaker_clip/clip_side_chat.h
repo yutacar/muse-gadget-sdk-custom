@@ -17,4 +17,7 @@ bool clip_side_chat_is_active(void);
 /* 現在の専用サイドチャットがアップロード中かを返す（OLED 表示用） */
 bool clip_side_chat_is_uploading(void);
 
+/* 直前の録音が無音のため送信キャンセルされた直後かを返す（OLED 表示用） */
+bool clip_side_chat_is_no_voice(void);
+
 #endif /* CLIP_SIDE_CHAT_H */

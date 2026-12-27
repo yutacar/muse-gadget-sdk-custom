@@ -28,6 +28,7 @@
 #include "mg_connparam.h"
 #include "mg_core.h"
 #include "mg_envelope.h"
+#include "mg_hpf.h"
 #include "mg_led.h"
 #include "mg_psa.h"
 #include "mg_setup_store.h"
@@ -50,10 +51,26 @@ LOG_MODULE_REGISTER(clip_side_chat, CONFIG_MG_LOG_LEVEL);
 #define CLIP_SC_REPLY_WAIT_MS 45000
 
 /* 160 KB RAM リングバッファ（16 kHz 16-bit = 32 KB/s なので約 5 秒の吸収余裕） */
-#define CLIP_SC_RING_SIZE     163840U
+#define CLIP_SC_RING_SIZE        163840U
+/* 発話検知前に保持する最大プレロール量（2 秒 = 64 KB。長めの無言ホールドでも頭切れしない） */
+#define CLIP_SC_PREROLL_MAX      65536U
 /* 3 の倍数バイトずつ Base64 エンコードすることでストリーム途中の '=' パディングを防ぐ */
-#define CLIP_SC_BIN_CHUNK     1536U
-#define CLIP_SC_B64_CHUNK     ((CLIP_SC_BIN_CHUNK / 3U) * 4U) /* 2048 B */
+#define CLIP_SC_BIN_CHUNK        1536U
+#define CLIP_SC_B64_CHUNK        ((CLIP_SC_BIN_CHUNK / 3U) * 4U) /* 2048 B */
+
+/*
+ * 発話検知（無音キャンセル）しきい値:
+ * - DC オフセット除去（mg_hpf 30 Hz）後の 10 ms ブロック RMS で判定。
+ * - reSpeaker Clip (+16 dB PDM) の静かな室内フロアは ~60-250 RMS、
+ *   胸元距離の小さめの発話で ~450-1000+ RMS のため、しきい値を 380 RMS に設定。
+ * - ボタン押下/解放のクリック音（10-30 ms）を弾くため、
+ *   連続 40 ms 以上（4 ブロック）かつ合計 80 ms 以上（8 ブロック）の有音で発話確定とする。
+ */
+#define CLIP_SC_VAD_RMS_THRESH   380U
+#define CLIP_SC_VAD_MEAN_SQ_MIN  ((uint64_t)CLIP_SC_VAD_RMS_THRESH * CLIP_SC_VAD_RMS_THRESH)
+#define CLIP_SC_VAD_MIN_BLOCKS   8U
+#define CLIP_SC_VAD_MIN_STREAK   4U
+#define CLIP_SC_NO_VOICE_SHOW_MS 2500
 
 #define CLIP_SC_NOTE_FIELDS                                                                        \
 	"\"message\":\"\",\"output_modality\":\"text\",\"device\":\"mcu-wearable\","               \
@@ -87,15 +104,22 @@ static atomic_t sc_state_atomic = ATOMIC_INIT(SC_IDLE);
 static atomic_t rec_want = ATOMIC_INIT(0);
 static atomic_t rec_active = ATOMIC_INIT(0);
 static atomic_t audio_eof = ATOMIC_INIT(0);
+static atomic_t voice_detected = ATOMIC_INIT(0);
 
 static bool btn_held;
 static bool turn_started;
 static int64_t next_stream_id = 2;
 static int64_t active_stream_id;
 static bool stream_opened;
+static bool wav_hdr_pending;
+static bool vm_nudged;
 static int32_t stream_http_status;
 static int64_t state_since_ms;
+static int64_t no_voice_until_ms;
 static uint32_t total_sent_bytes;
+static uint32_t last_vad_active_blocks;
+static uint32_t last_vad_max_streak;
+static uint32_t last_vad_peak_rms;
 
 static struct k_work_delayable hold_work;
 static struct k_work_delayable postroll_work;
@@ -118,9 +142,18 @@ static void ring_reset(void)
 	k_spin_unlock(&ring_lock, key);
 }
 
-static void ring_push(const uint8_t *data, size_t len)
+static void ring_push(const uint8_t *data, size_t len, bool preroll_trim)
 {
 	k_spinlock_key_t key = k_spin_lock(&ring_lock);
+
+	/* 発話未確定の間は最新 2 秒分のプレロールだけ保持し、無言長押しでの溢れを防ぐ */
+	if (preroll_trim && len < CLIP_SC_PREROLL_MAX && ring_count + len > CLIP_SC_PREROLL_MAX) {
+		uint32_t trim = (ring_count + (uint32_t)len) - CLIP_SC_PREROLL_MAX;
+
+		ring_tail = (ring_tail + trim) % CLIP_SC_RING_SIZE;
+		ring_count -= trim;
+	}
+
 	uint32_t space = CLIP_SC_RING_SIZE - ring_count;
 
 	if (len > space) {
@@ -299,6 +332,8 @@ static void finish_turn(bool ok, const char *reason)
 	mg_led_set(MG_LED_STREAMING, false);
 	active_stream_id = 0;
 	stream_opened = false;
+	wav_hdr_pending = false;
+	vm_nudged = false;
 	stream_http_status = 0;
 	set_state(SC_IDLE);
 
@@ -310,6 +345,26 @@ static void finish_turn(bool ok, const char *reason)
 		LOG_WRN("clip_side_chat: failed (%s)", reason ? reason : "error");
 		mg_led_set_face(MG_LED_FACE_ERROR, reason);
 	}
+}
+
+/* 無音・誤長押し時はサーバーへ一切送信せずローカルで静かに破棄する */
+static void finish_no_voice(void)
+{
+	(void)k_work_cancel_delayable(&pump_work);
+	atomic_set(&rec_want, 0);
+	ring_reset();
+	active_stream_id = 0;
+	stream_opened = false;
+	wav_hdr_pending = false;
+	vm_nudged = false;
+	stream_http_status = 0;
+	no_voice_until_ms = k_uptime_get() + CLIP_SC_NO_VOICE_SHOW_MS;
+	set_state(SC_IDLE);
+	mg_led_set(MG_LED_STREAMING, false);
+	mg_led_set_face(MG_LED_FACE_IDLE, "no voice detected");
+	LOG_INF("clip_side_chat: canceled (no voice: active=%u streak=%u peak_rms=%u)",
+		(unsigned int)last_vad_active_blocks, (unsigned int)last_vad_max_streak,
+		(unsigned int)last_vad_peak_rms);
 }
 
 static int open_chat_stream(void)
@@ -430,8 +485,30 @@ static void pump_fn(struct k_work *work)
 		return;
 	}
 
-	/* 録音中またはアップロード中: BLE を高速（active）モードに維持 */
+	/* 発話が確定するまではストリームも VM セッションも開かず待機し、無音なら破棄する */
+	if (atomic_get(&voice_detected) == 0) {
+		if (atomic_get(&audio_eof) != 0) {
+			finish_no_voice();
+			return;
+		}
+		k_work_reschedule_for_queue(mg_app_wq(), &pump_work, K_MSEC(40));
+		return;
+	}
+
+	/* 発話確定後に録音完了（最大長到達または解放直後の発話確定）していればアップロード状態へ遷移 */
+	if (st == SC_CAPTURING && atomic_get(&audio_eof) != 0) {
+		mg_led_set(MG_LED_STREAMING, false);
+		set_state(SC_UPLOADING);
+		st = SC_UPLOADING;
+		mg_led_set_face(MG_LED_FACE_THINKING, "uploading to side chat");
+	}
+
+	/* 発話確定後: BLE を高速（active）モードに維持し、初回のみ VM セッションを起床させる */
 	mg_connparam_busy(MG_XFER_WRITE);
+	if (!vm_nudged) {
+		vm_nudged = true;
+		mg_vm_session_user_action();
+	}
 
 	if (!mg_vm_session_is_open()) {
 		mg_vm_session_reason();
@@ -459,9 +536,10 @@ static void pump_fn(struct k_work *work)
 	/* 送信キューに十分な空きがある限りチャンクを連続送出する */
 	for (int iter = 0; iter < 4; iter++) {
 		bool eof = (atomic_get(&audio_eof) != 0);
-		uint32_t avail = ring_used();
+		uint32_t hdr_bytes = wav_hdr_pending ? CLIP_SC_WAV_HDR_LEN : 0U;
+		uint32_t avail = ring_used() + hdr_bytes;
 
-		if (st == SC_CAPTURING && atomic_get(&audio_eof) != 0) {
+		if (st == SC_CAPTURING && eof) {
 			/* 30 秒上限で自動停止した場合もアップロード状態へ遷移 */
 			mg_led_set(MG_LED_STREAMING, false);
 			set_state(SC_UPLOADING);
@@ -482,7 +560,14 @@ static void pump_fn(struct k_work *work)
 
 		if (avail >= CLIP_SC_BIN_CHUNK) {
 			bool is_last = eof && (avail == CLIP_SC_BIN_CHUNK);
-			size_t got = ring_pop(bin_stage, CLIP_SC_BIN_CHUNK);
+			size_t offset = 0;
+
+			if (wav_hdr_pending) {
+				make_streaming_wav_header(bin_stage, CLIP_SC_SAMPLE_RATE);
+				wav_hdr_pending = false;
+				offset = CLIP_SC_WAV_HDR_LEN;
+			}
+			size_t got = offset + ring_pop(&bin_stage[offset], CLIP_SC_BIN_CHUNK - offset);
 			size_t b64_len = base64_encode_std(bin_stage, got, b64_stage);
 
 			if (is_last) {
@@ -507,7 +592,14 @@ static void pump_fn(struct k_work *work)
 		}
 
 		/* eof == true かつ残りバイト数が CLIP_SC_BIN_CHUNK 未満（最終チャンク） */
-		size_t got = ring_pop(bin_stage, avail);
+		size_t offset = 0;
+
+		if (wav_hdr_pending) {
+			make_streaming_wav_header(bin_stage, CLIP_SC_SAMPLE_RATE);
+			wav_hdr_pending = false;
+			offset = CLIP_SC_WAV_HDR_LEN;
+		}
+		size_t got = offset + ring_pop(&bin_stage[offset], avail - offset);
 		size_t b64_len = base64_encode_std(bin_stage, got, b64_stage);
 
 		memcpy(&b64_stage[b64_len], CLIP_SC_NOTE_TAIL, sizeof(CLIP_SC_NOTE_TAIL) - 1);
@@ -533,14 +625,37 @@ static void pump_fn(struct k_work *work)
  * 音声キャプチャスレッド（録音中のみ稼働・待機時 0% CPU / 0uA）
  * ============================================================================ */
 
+/* 整数平方根（診断ログ用の概算 RMS 算出） */
+static uint32_t isqrt_u64(uint64_t x)
+{
+	uint64_t r = 0;
+	uint64_t bit = 1ULL << 62;
+
+	while (bit > x) {
+		bit >>= 2;
+	}
+	while (bit != 0) {
+		if (x >= r + bit) {
+			x -= r + bit;
+			r = (r >> 1) + bit;
+		} else {
+			r >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)r;
+}
+
 static void audio_thread_fn(void *p1, void *p2, void *p3)
 {
 	static int16_t pcm_block[MG_AUDIO_BLOCK_SAMPLES];
-	uint8_t wav_hdr[CLIP_SC_WAV_HDR_LEN];
+	static struct mg_hpf mic_hpf;
 
 	ARG_UNUSED(p1);
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
+
+	mg_hpf_init(&mic_hpf, CONFIG_MG_MIC_HPF_HZ, CLIP_SC_SAMPLE_RATE);
 
 	for (;;) {
 		(void)k_sem_take(&audio_wake_sem, K_FOREVER);
@@ -549,11 +664,15 @@ static void audio_thread_fn(void *p1, void *p2, void *p3)
 		}
 
 		ring_reset();
+		mg_hpf_reset(&mic_hpf);
 		atomic_set(&audio_eof, 0);
+		atomic_set(&voice_detected, 0);
 		atomic_set(&rec_active, 1);
 
-		make_streaming_wav_header(wav_hdr, CLIP_SC_SAMPLE_RATE);
-		ring_push(wav_hdr, sizeof(wav_hdr));
+		uint32_t active_blocks = 0;
+		uint32_t active_streak = 0;
+		uint32_t max_streak = 0;
+		uint64_t max_mean_sq = 0;
 
 		int err = mg_audio_src_start(CLIP_SC_SAMPLE_RATE);
 
@@ -562,6 +681,7 @@ static void audio_thread_fn(void *p1, void *p2, void *p3)
 			atomic_set(&rec_want, 0);
 			atomic_set(&rec_active, 0);
 			atomic_set(&audio_eof, 1);
+			k_work_reschedule_for_queue(mg_app_wq(), &pump_work, K_NO_WAIT);
 			continue;
 		}
 
@@ -576,12 +696,53 @@ static void audio_thread_fn(void *p1, void *p2, void *p3)
 			int r = mg_audio_src_read(pcm_block, 100);
 
 			if (r > 0) {
-				ring_push((const uint8_t *)pcm_block, (size_t)r * sizeof(int16_t));
+				/* PDM マイク特有の DC オフセットを除去してから判定・蓄積する */
+				mg_hpf_run(&mic_hpf, pcm_block, (size_t)r);
+
+				bool voice_ok = (atomic_get(&voice_detected) != 0);
+
+				if (!voice_ok) {
+					uint64_t sum_sq = 0;
+
+					for (int i = 0; i < r; i++) {
+						int32_t s = pcm_block[i];
+
+						sum_sq += (uint64_t)(s * s);
+					}
+					uint64_t mean_sq = sum_sq / (uint64_t)r;
+
+					if (mean_sq > max_mean_sq) {
+						max_mean_sq = mean_sq;
+					}
+					if (mean_sq >= CLIP_SC_VAD_MEAN_SQ_MIN) {
+						active_blocks++;
+						active_streak++;
+						if (active_streak > max_streak) {
+							max_streak = active_streak;
+						}
+						if (active_blocks >= CLIP_SC_VAD_MIN_BLOCKS &&
+						    max_streak >= CLIP_SC_VAD_MIN_STREAK) {
+							atomic_set(&voice_detected, 1);
+							voice_ok = true;
+							k_work_reschedule_for_queue(
+								mg_app_wq(), &pump_work, K_NO_WAIT);
+						}
+					} else {
+						active_streak = 0;
+					}
+				}
+
+				ring_push((const uint8_t *)pcm_block, (size_t)r * sizeof(int16_t),
+					  !voice_ok);
 			} else if (r != -EAGAIN && r != -ETIMEDOUT) {
 				LOG_WRN("clip_side_chat: mic read err (%d)", r);
 				break;
 			}
 		}
+
+		last_vad_active_blocks = active_blocks;
+		last_vad_max_streak = max_streak;
+		last_vad_peak_rms = isqrt_u64(max_mean_sq);
 
 		/* 録音終了直後に PDM マイク電源（LDO1 + P1.14）を即遮断 */
 		mg_audio_src_stop();
@@ -611,14 +772,17 @@ static void hold_work_fn(struct k_work *work)
 	turn_started = true;
 	active_stream_id = 0;
 	stream_opened = false;
+	wav_hdr_pending = true;
+	vm_nudged = false;
 	stream_http_status = 0;
+	no_voice_until_ms = 0;
 	total_sent_bytes = 0;
 	set_state(SC_CAPTURING);
 
 	mg_led_set(MG_LED_STREAMING, true);
-	mg_vm_session_user_action();
 
 	atomic_set(&audio_eof, 0);
+	atomic_set(&voice_detected, 0);
 	atomic_set(&rec_want, 1);
 	k_sem_give(&audio_wake_sem);
 	k_work_reschedule_for_queue(mg_app_wq(), &pump_work, K_MSEC(50));
@@ -630,8 +794,10 @@ static void postroll_work_fn(struct k_work *work)
 	atomic_set(&rec_want, 0);
 	mg_led_set(MG_LED_STREAMING, false);
 	if ((enum sc_state)atomic_get(&sc_state_atomic) == SC_CAPTURING) {
-		set_state(SC_UPLOADING);
-		mg_led_set_face(MG_LED_FACE_THINKING, "uploading to side chat");
+		if (atomic_get(&voice_detected) != 0) {
+			set_state(SC_UPLOADING);
+			mg_led_set_face(MG_LED_FACE_THINKING, "uploading to side chat");
+		}
 		k_work_reschedule_for_queue(mg_app_wq(), &pump_work, K_NO_WAIT);
 	}
 }
@@ -651,8 +817,6 @@ bool mg_board_ptt_intercept(bool pressed)
 		btn_held = true;
 		turn_started = false;
 		(void)k_work_cancel_delayable(&postroll_work);
-		/* 押した瞬間から VM セッションの復帰を先行起動 */
-		mg_vm_session_user_action();
 		k_work_reschedule_for_queue(mg_app_wq(), &hold_work, K_MSEC(CONFIG_MG_HOLD_MS));
 		return true;
 	}
@@ -672,7 +836,8 @@ bool mg_board_ptt_intercept(bool pressed)
 
 bool mg_vm_wait_active(void)
 {
-	return (enum sc_state)atomic_get(&sc_state_atomic) != SC_IDLE;
+	return (enum sc_state)atomic_get(&sc_state_atomic) != SC_IDLE &&
+	       atomic_get(&voice_detected) != 0;
 }
 
 void mg_board_vm_link_open(void)
@@ -763,6 +928,11 @@ bool clip_side_chat_is_active(void)
 bool clip_side_chat_is_uploading(void)
 {
 	return (enum sc_state)atomic_get(&sc_state_atomic) == SC_UPLOADING;
+}
+
+bool clip_side_chat_is_no_voice(void)
+{
+	return no_voice_until_ms != 0 && k_uptime_get() < no_voice_until_ms;
 }
 
 static int clip_side_chat_init(void)
