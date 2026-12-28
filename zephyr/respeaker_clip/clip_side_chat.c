@@ -39,8 +39,10 @@
 LOG_MODULE_REGISTER(clip_side_chat, CONFIG_MG_LOG_LEVEL);
 
 /* ZMS 設定キー（mg/ 配下のためファクトリーリセット時に自動でクリアされる） */
-#define CLIP_SID_SETTINGS_KEY "mg/clip_sid"
-#define CLIP_SID_LEN          36
+#define CLIP_SID_SETTINGS_KEY  "mg/clip_sid"
+#define CLIP_MODE_SETTINGS_KEY "mg/clip_mode"
+#define CLIP_SID_LEN           36
+#define CLIP_MODE_SWITCH_MS    2200
 
 /* 録音パラメータ（ESP32 CoreP4X の音声メモと同一の 16 kHz / 16-bit モノラル WAV） */
 #define CLIP_SC_SAMPLE_RATE   16000U
@@ -99,6 +101,9 @@ static uint8_t env_stage[CLIP_SC_B64_CHUNK + 128];
 
 static char side_chat_id[CLIP_SID_LEN + 1];
 static bool side_chat_id_loaded;
+static atomic_t main_chat_mode = ATOMIC_INIT(0); /* 0: SIDECHAT, 1: MAINCHAT */
+static atomic_t chat_mode_loaded = ATOMIC_INIT(0);
+static int64_t mode_switched_until_ms;
 
 static atomic_t sc_state_atomic = ATOMIC_INIT(SC_IDLE);
 static atomic_t rec_want = ATOMIC_INIT(0);
@@ -108,6 +113,7 @@ static atomic_t voice_detected = ATOMIC_INIT(0);
 
 static bool btn_held;
 static bool turn_started;
+static bool press_intercepted;
 static int64_t next_stream_id = 2;
 static int64_t active_stream_id;
 static bool stream_opened;
@@ -251,6 +257,26 @@ static void ensure_side_chat_id(void)
 	}
 	if (strlen(side_chat_id) != CLIP_SID_LEN) {
 		generate_and_save_side_chat_id();
+	}
+}
+
+static int mode_load_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
+			void *param)
+{
+	uint8_t val = 0;
+
+	ARG_UNUSED(key);
+	ARG_UNUSED(param);
+	if (len == sizeof(val) && read_cb(cb_arg, &val, sizeof(val)) == (ssize_t)sizeof(val)) {
+		atomic_set(&main_chat_mode, (val != 0) ? 1 : 0);
+	}
+	return 0;
+}
+
+static void ensure_chat_mode_loaded(void)
+{
+	if (atomic_cas(&chat_mode_loaded, 0, 1)) {
+		(void)settings_load_subtree_direct(CLIP_MODE_SETTINGS_KEY, mode_load_cb, NULL);
 	}
 }
 
@@ -808,12 +834,19 @@ static void postroll_work_fn(struct k_work *work)
 
 bool mg_board_ptt_intercept(bool pressed)
 {
-	/* セットアップ未完了時は標準のペアリング動線を通す */
-	if (!mg_setup_store_complete()) {
-		return false;
-	}
-
 	if (pressed) {
+		/* セットアップ未完了時またはメインチャットモード時は標準 BLE PTT へ委譲 */
+		if (!mg_setup_store_complete()) {
+			press_intercepted = false;
+			return false;
+		}
+		ensure_chat_mode_loaded();
+		if (atomic_get(&main_chat_mode) != 0) {
+			press_intercepted = false;
+			return false;
+		}
+
+		press_intercepted = true;
 		btn_held = true;
 		turn_started = false;
 		(void)k_work_cancel_delayable(&postroll_work);
@@ -821,7 +854,11 @@ bool mg_board_ptt_intercept(bool pressed)
 		return true;
 	}
 
-	/* ボタン解放 */
+	/* ボタン解放: 押下時と同じ経路（SIDECHAT / MAINCHAT）へ必ず対応させる */
+	if (!press_intercepted) {
+		return false;
+	}
+	press_intercepted = false;
 	btn_held = false;
 	(void)k_work_cancel_delayable(&hold_work);
 	if (!turn_started) {
@@ -933,6 +970,44 @@ bool clip_side_chat_is_uploading(void)
 bool clip_side_chat_is_no_voice(void)
 {
 	return no_voice_until_ms != 0 && k_uptime_get() < no_voice_until_ms;
+}
+
+bool clip_side_chat_is_main_mode(void)
+{
+	if (mg_setup_store_complete()) {
+		ensure_chat_mode_loaded();
+	}
+	return atomic_get(&main_chat_mode) != 0;
+}
+
+bool clip_side_chat_toggle_mode(void)
+{
+	if (!mg_setup_store_complete()) {
+		return false;
+	}
+	/* 録音・送信・ペアリング確認・リセット待機中は誤切替を防ぐため無視 */
+	uint32_t f = mg_led_flags();
+
+	if (clip_side_chat_is_active() || mg_audio_activity() != MG_AUDIO_IDLE ||
+	    (f & (MG_LED_STREAMING | MG_LED_RECORDING | MG_LED_PAIR_PENDING |
+		  MG_LED_RESET_ARMED | MG_LED_SAFE_ARMED))) {
+		return false;
+	}
+
+	ensure_chat_mode_loaded();
+	uint8_t next = (atomic_get(&main_chat_mode) == 0) ? 1U : 0U;
+
+	atomic_set(&main_chat_mode, (atomic_val_t)next);
+	(void)settings_save_one(CLIP_MODE_SETTINGS_KEY, &next, sizeof(next));
+	no_voice_until_ms = 0;
+	mode_switched_until_ms = k_uptime_get() + CLIP_MODE_SWITCH_MS;
+	LOG_INF("clip_side_chat: switched target to %s", next ? "MAINCHAT" : "SIDECHAT");
+	return true;
+}
+
+bool clip_side_chat_mode_just_switched(void)
+{
+	return mode_switched_until_ms != 0 && k_uptime_get() < mode_switched_until_ms;
 }
 
 static int clip_side_chat_init(void)

@@ -42,6 +42,7 @@
 #include "mg_battery.h"
 #include "mg_identity.h"
 #include "mg_led.h"
+#include "mg_transport.h"
 #include "mg_usb.h"
 
 LOG_MODULE_REGISTER(clip_board, CONFIG_MG_LOG_LEVEL);
@@ -59,6 +60,8 @@ LOG_MODULE_REGISTER(clip_board, CONFIG_MG_LOG_LEVEL);
 #define CLIP_OLED_ANIM_MS      250
 /* 起動時の初回表示遅延（BLE 初期化・バッテリー初回計測後に描画） */
 #define CLIP_BOOT_SHOW_MS      1200
+/* ダブルクリック認識時間（1回目の短押し解放から2回目の押下まで） */
+#define CLIP_DOUBLE_CLICK_MS   450
 
 static const struct device *const charger_dev = DEVICE_DT_GET(DT_NODELABEL(npm1300_charger));
 static const struct device *const gpio1_dev = DEVICE_DT_GET(DT_NODELABEL(gpio1));
@@ -74,11 +77,14 @@ static uint8_t oled_anim_frame;
 static atomic_t cached_usb_present = ATOMIC_INIT(0);
 static atomic_t setup_complete = ATOMIC_INIT(0);
 static int64_t press_down_ms;
+static int64_t last_short_tap_ms;
 
 static struct k_work_delayable oled_suspend_work;
 static struct k_work_delayable oled_anim_work;
 static struct k_work_delayable peek_show_work;
+static struct k_work_delayable mode_toggle_work;
 static struct k_work_delayable haptic_off_work;
+static struct k_work_delayable haptic_second_work;
 
 /* ============================================================================
  * 水晶発振子の内蔵負荷容量初期化（POST_KERNEL で最優先設定）
@@ -115,6 +121,19 @@ static void haptic_pulse_async(uint32_t duration_ms)
 
 	(void)gpio_pin_set(gpio1_dev, CLIP_HAPTIC_PIN, 1);
 	k_work_reschedule(&haptic_off_work, K_MSEC(pulse_ms));
+}
+
+static void haptic_second_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	haptic_pulse_async(45);
+}
+
+/* モード切替用の短いダブルバイブ（45ms -> 70ms休止 -> 45ms） */
+static void haptic_double_pulse_async(void)
+{
+	haptic_pulse_async(45);
+	k_work_reschedule(&haptic_second_work, K_MSEC(115));
 }
 
 void mg_board_buzz(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume)
@@ -260,6 +279,7 @@ static void oled_render_now(bool dot_on)
 	enum mg_led_link lk = mg_led_link_state();
 	enum mg_audio_activity act = mg_audio_activity();
 	enum clip_muse_mood mood = CLIP_MUSE_MOOD_IDLE;
+	const char *target_label = clip_side_chat_is_main_mode() ? "MAINCHAT" : "SIDECHAT";
 	const char *line1 = "READY";
 	const char *line2 = "HOLD BTN";
 
@@ -278,7 +298,7 @@ static void oled_render_now(bool dot_on)
 	} else if (act == MG_AUDIO_LIVE || (f & MG_LED_STREAMING)) {
 		mood = CLIP_MUSE_MOOD_TALKING;
 		line1 = "TALKING";
-		line2 = "SIDECHAT";
+		line2 = target_label;
 	} else if (clip_side_chat_is_uploading()) {
 		mood = CLIP_MUSE_MOOD_THINKING;
 		line1 = "SENDING";
@@ -287,6 +307,10 @@ static void oled_render_now(bool dot_on)
 		mood = CLIP_MUSE_MOOD_IDLE;
 		line1 = "NO VOICE";
 		line2 = "CANCELED";
+	} else if (clip_side_chat_mode_just_switched()) {
+		mood = CLIP_MUSE_MOOD_SPEAKING;
+		line1 = target_label;
+		line2 = "SELECTED";
 	} else if (act == MG_AUDIO_RECORDING || (f & MG_LED_RECORDING)) {
 		mood = CLIP_MUSE_MOOD_TALKING;
 		line1 = "REC OFF";
@@ -296,7 +320,7 @@ static void oled_render_now(bool dot_on)
 		case MG_LED_FACE_THINKING:
 			mood = CLIP_MUSE_MOOD_THINKING;
 			line1 = "THINK..";
-			line2 = "SIDECHAT";
+			line2 = target_label;
 			break;
 		case MG_LED_FACE_RESPONDING:
 			mood = CLIP_MUSE_MOOD_SPEAKING;
@@ -306,7 +330,7 @@ static void oled_render_now(bool dot_on)
 		case MG_LED_FACE_DONE:
 			mood = CLIP_MUSE_MOOD_SPEAKING;
 			line1 = "DONE!";
-			line2 = "SIDECHAT";
+			line2 = target_label;
 			break;
 		case MG_LED_FACE_ERROR:
 			mood = CLIP_MUSE_MOOD_ERROR;
@@ -320,7 +344,7 @@ static void oled_render_now(bool dot_on)
 				line2 = short_ble_id();
 			} else if (lk == MG_LED_LINK_READY || lk == MG_LED_LINK_SESSION) {
 				mood = CLIP_MUSE_MOOD_IDLE;
-				line1 = "SIDECHAT";
+				line1 = target_label;
 				line2 = "HOLD BTN";
 			} else {
 				mood = CLIP_MUSE_MOOD_PAIR;
@@ -427,6 +451,15 @@ int mg_board_cue_set(bool on)
  * 短押し（タップ）時のステータス表示＋軽いバイブフィードバック
  * ============================================================================ */
 
+static void mode_toggle_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (clip_side_chat_toggle_mode()) {
+		haptic_double_pulse_async();
+		k_work_reschedule(&peek_show_work, K_NO_WAIT);
+	}
+}
+
 static void on_clip_button_event(struct input_event *evt, void *user_data)
 {
 	ARG_UNUSED(user_data);
@@ -439,12 +472,22 @@ static void on_clip_button_event(struct input_event *evt, void *user_data)
 		haptic_pulse_async(60);
 		k_work_reschedule(&peek_show_work, K_NO_WAIT);
 	} else {
-		int64_t held_ms = k_uptime_get() - press_down_ms;
+		int64_t now_ms = k_uptime_get();
+		int64_t held_ms = now_ms - press_down_ms;
 
-		/* 短押し・長押し問わず離した直後に最新状態を再描画し 3.5 秒後に自動消灯 */
+		/* 短押し（<250ms）を 450ms 以内に 2 回繰り返したら SIDECHAT <-> MAINCHAT 切替 */
 		if (held_ms < CONFIG_MG_HOLD_MS) {
-			k_work_reschedule(&peek_show_work, K_NO_WAIT);
+			if (atomic_get(&setup_complete) && last_short_tap_ms != 0 &&
+			    (press_down_ms - last_short_tap_ms) <= CLIP_DOUBLE_CLICK_MS) {
+				last_short_tap_ms = 0;
+				k_work_reschedule_for_queue(mg_app_wq(), &mode_toggle_work,
+							    K_NO_WAIT);
+			} else {
+				last_short_tap_ms = now_ms;
+				k_work_reschedule(&peek_show_work, K_NO_WAIT);
+			}
 		} else {
+			last_short_tap_ms = 0;
 			k_work_reschedule(&oled_suspend_work, K_MSEC(CLIP_OLED_IDLE_OFF_MS));
 		}
 	}
@@ -459,9 +502,11 @@ INPUT_CALLBACK_DEFINE(DEVICE_DT_GET(DT_PARENT(DT_ALIAS(sw0))), on_clip_button_ev
 static int clip_board_hooks_init(void)
 {
 	k_work_init_delayable(&haptic_off_work, haptic_off_fn);
+	k_work_init_delayable(&haptic_second_work, haptic_second_fn);
 	k_work_init_delayable(&oled_suspend_work, oled_suspend_fn);
 	k_work_init_delayable(&oled_anim_work, oled_anim_fn);
 	k_work_init_delayable(&peek_show_work, peek_show_fn);
+	k_work_init_delayable(&mode_toggle_work, mode_toggle_fn);
 
 	/*
 	 * Zephyr の gpio-keys ドライバは CONFIG_PM_DEVICE_RUNTIME=y 環境で
