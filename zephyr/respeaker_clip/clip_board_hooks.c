@@ -61,7 +61,7 @@ LOG_MODULE_REGISTER(clip_board, CONFIG_MG_LOG_LEVEL);
 /* 起動時の初回表示遅延（BLE 初期化・バッテリー初回計測後に描画） */
 #define CLIP_BOOT_SHOW_MS      1200
 /* ダブルクリック認識時間（1回目の短押し解放から2回目の押下まで） */
-#define CLIP_DOUBLE_CLICK_MS   450
+#define CLIP_DOUBLE_CLICK_MS   500
 
 static const struct device *const charger_dev = DEVICE_DT_GET(DT_NODELABEL(npm1300_charger));
 static const struct device *const gpio1_dev = DEVICE_DT_GET(DT_NODELABEL(gpio1));
@@ -295,6 +295,10 @@ static void oled_render_now(bool dot_on)
 		mood = CLIP_MUSE_MOOD_PAIR;
 		line1 = "PUSH BTN";
 		line2 = "TO PAIR";
+	} else if (clip_side_chat_mode_just_switched()) {
+		mood = CLIP_MUSE_MOOD_SPEAKING;
+		line1 = target_label;
+		line2 = "SELECTED";
 	} else if (act == MG_AUDIO_LIVE || (f & MG_LED_STREAMING)) {
 		mood = CLIP_MUSE_MOOD_TALKING;
 		line1 = "TALKING";
@@ -307,10 +311,6 @@ static void oled_render_now(bool dot_on)
 		mood = CLIP_MUSE_MOOD_IDLE;
 		line1 = "NO VOICE";
 		line2 = "CANCELED";
-	} else if (clip_side_chat_mode_just_switched()) {
-		mood = CLIP_MUSE_MOOD_SPEAKING;
-		line1 = target_label;
-		line2 = "SELECTED";
 	} else if (act == MG_AUDIO_RECORDING || (f & MG_LED_RECORDING)) {
 		mood = CLIP_MUSE_MOOD_TALKING;
 		line1 = "REC OFF";

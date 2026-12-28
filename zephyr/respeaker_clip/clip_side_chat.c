@@ -835,6 +835,9 @@ static void postroll_work_fn(struct k_work *work)
 bool mg_board_ptt_intercept(bool pressed)
 {
 	if (pressed) {
+		/* 新しい押下が始まったら切替直後の表示フラグを解除 */
+		mode_switched_until_ms = 0;
+
 		/* セットアップ未完了時またはメインチャットモード時は標準 BLE PTT へ委譲 */
 		if (!mg_setup_store_complete()) {
 			press_intercepted = false;
@@ -985,12 +988,16 @@ bool clip_side_chat_toggle_mode(void)
 	if (!mg_setup_store_complete()) {
 		return false;
 	}
-	/* 録音・送信・ペアリング確認・リセット待機中は誤切替を防ぐため無視 */
+	/*
+	 * サイドチャット送信中・ペアリング確認・リセット待機中は誤切替を防ぐため無視。
+	 * なお MAINCHAT の短押しダブルクリック直後は、mg_core 側の先行プレロール
+	 * （mg_audio_start_held -> mg_audio_discard）が非同期終了するまで数 ms だけ
+	 * MG_AUDIO_LIVE / MG_LED_STREAMING が残るため、ここではブロックしない。
+	 */
 	uint32_t f = mg_led_flags();
 
-	if (clip_side_chat_is_active() || mg_audio_activity() != MG_AUDIO_IDLE ||
-	    (f & (MG_LED_STREAMING | MG_LED_RECORDING | MG_LED_PAIR_PENDING |
-		  MG_LED_RESET_ARMED | MG_LED_SAFE_ARMED))) {
+	if (clip_side_chat_is_active() ||
+	    (f & (MG_LED_PAIR_PENDING | MG_LED_RESET_ARMED | MG_LED_SAFE_ARMED))) {
 		return false;
 	}
 
